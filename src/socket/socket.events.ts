@@ -30,6 +30,7 @@ export const SOCKET_EVENTS = {
   CAFE_OPEN_STATUS_CHANGED: "cafe:open_status_changed",
   CAFE_MENU_UPDATED: "cafe:menu_updated",
   CAFE_PROFILE_UPDATED: "cafe:profile_updated",
+  NOTIFICATION_NEW: "notification:new",
 } as const;
 
 export type SocketEventName =

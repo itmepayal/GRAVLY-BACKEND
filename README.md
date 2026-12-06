@@ -48,7 +48,7 @@ BACKEND/
 │   ├── server.ts                  # HTTP + DB + Redis + Socket.IO + Jobs bootstrap & graceful shutdown
 │   ├── cluster.ts                 # Multi-worker Node cluster manager
 │   ├── app/
-│   │   └── app.ts                 # Express app, Helmet, CORS, Request ID, AsyncLocalStorage log context, Swagger, /health, /ready, /live, 404 & error handlers
+│   │   └── app.ts                 # Express app, Helmet, CORS, Request ID, AsyncLocalStorage log context, Swagger, /health, 404 & error handlers
 │   ├── config/
 │   │   ├── index.ts               # Fail-fast env validation & serverConfig
 │   │   ├── db.config.ts           # MongoDB connection, topology check, runWithOptionalTransaction()
@@ -93,7 +93,7 @@ BACKEND/
 1. `app.disable("x-powered-by")` and `app.set("trust proxy", resolveTrustProxy())`
 2. Request Correlation (`X-Request-ID`) + HTTP timing logger + `runWithLogContext(...)`
 3. Strict Helmet CSP & security headers (`frameguard: deny`, `noSniff`, HSTS in production)
-4. Infrastructure probes: `GET /health`, `GET /ready`, `GET /live`
+4. Infrastructure health: `GET /health` (liveness, readiness, and dependency diagnostics)
 5. `cors(corsOptions)` & preflight `OPTIONS /.*/`
 6. `express.json({ limit: "1mb" })` preserving `req.rawBody` for Cashfree HMAC webhook verification
 7. Swagger UI (`/docs`, `/docs/`) and OpenAPI JSON (`/docs-json`) unless `ENABLE_SWAGGER=false`
@@ -220,15 +220,35 @@ Interactive Swagger UI is served at **`/docs/`** (`GET /docs` redirects `301` to
 **Standard Success Envelope**: `{ success: true, message: string, data?: ..., pagination?: ... }`  
 **Standard Error Envelope**: `{ success: false, message: string, requestId?: string, errors?: any, stack?: string }` (`errors` & `stack` omitted when `NODE_ENV === "production"`).
 
+### Notifications and FCM
+
+Authenticated user notification APIs are mounted at `/api/v1/notifications`:
+
+| Method   | Path                 | Request                                                                                       | Purpose                                                                                    |
+| -------- | -------------------- | --------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------ | --------------------------------- | --------------------------------------------------------------------------------------------- |
+| `POST`   | `/register-device`   | `{ "token": "<native FCM token>", "installationId": "stable-install-id", "platform": "android | ios                                                                                        | web", "deviceName": "optional" }` | Register/rotate the caller's device token; `installationId` is recommended for token rotation |
+| `DELETE` | `/unregister-device` | `{ "token": "<FCM registration token>" }` or `{ "installationId": "stable-install-id" }`      | Remove only the caller's token/device; call before logging out                             |
+| `GET`    | `/devices`           | —                                                                                             | List registered device metadata without tokens                                             |
+| `GET`    | `/`                  | `?page=1&limit=20&cursor=<notificationId>&type=order.ready`                                   | Paginated/filterable history; cursors are stable across new inserts, page offset is capped |
+| `GET`    | `/unread-count`      | —                                                                                             | Return `{ count }`                                                                         |
+| `PATCH`  | `/:id/read`          | —                                                                                             | Mark one caller-owned notification read                                                    |
+| `PATCH`  | `/read-all`          | —                                                                                             | Mark all caller-owned notifications read                                                   |
+
+FCM uses the existing required `FIREBASE_PROJECT_ID`, `FIREBASE_CLIENT_EMAIL`, and `FIREBASE_PRIVATE_KEY` Admin credentials; Application Default Credentials are not currently configured by this backend. In Firebase Console, use the project configured for the mobile Firebase app, enable Cloud Messaging, and configure iOS APNs credentials. Store service-account values as deployment secrets; never commit service-account JSON. Only native FCM tokens are accepted. Legacy `User.fcmTokens` continue to be sent and token ownership is reconciled when registering the same token. Push delivery is best-effort and is not proof of device delivery.
+
+Notifications are stored with unique event keys and a Mongo-backed outbox creates separate Socket.IO and FCM delivery jobs. The background worker claims jobs with expiring leases, retries transient failures with bounded exponential backoff, tracks per-token outcomes, and recovers queued work after restart. The worker runs on app workers independently of the legacy business-job scheduler. History is retained for 180 days by default; `NOTIFICATION_RETENTION_DAYS` may be set from 30 to 730 days.
+
+Notification socket events use `notification:new` in the authenticated `user:<userId>` room. Push and socket data is string-valued and contains safe navigation keys such as `{ "screen": "order", "orderId": "...", "status": "..." }`.
+
+`POST /api/v1/notifications/test` creates a self-addressed demo notification through the same Mongo outbox, Socket.IO, and FCM worker. It requires authentication, accepts no recipient/body fields, is limited to 3 requests per user per minute in addition to the standard notification limiter, and uses `Idempotency-Key` to make retries safe. The endpoint is enabled automatically outside production; production requires `ENABLE_DEMO_NOTIFICATIONS=true`. Its response reports `queued` versus `unavailable` for Socket.IO/FCM but never claims Firebase delivery before the worker confirms it. The frontend currently has no device-token registration flow, so push is reported unavailable until a valid token is registered through the existing authenticated device API.
+
 ### System & Docs Routes
 
-| Method | Path               | Auth                                                                      | Purpose                                              | Status Codes                         |
-| ------ | ------------------ | ------------------------------------------------------------------------- | ---------------------------------------------------- | ------------------------------------ |
-| `GET`  | `/health`          | Public                                                                    | DB, Redis & Socket diagnostic status                 | `200`, `503`                         |
-| `GET`  | `/ready`           | Public                                                                    | Readiness probe (DB, fail-closed Redis, drain state) | `200`, `503`                         |
-| `GET`  | `/live`            | Public                                                                    | Process liveness probe                               | `200`                                |
-| `GET`  | `/docs` / `/docs/` | Public (or guarded if `SWAGGER_ACCESS_KEY` / `SWAGGER_REQUIRE_AUTH=true`) | Swagger UI HTML/assets                               | `301` (`/docs`), `200`, `401`, `403` |
-| `GET`  | `/docs-json`       | Same as `/docs`                                                           | OpenAPI `3.0.3` JSON spec                            | `200`, `401`, `403`                  |
+| Method | Path               | Auth                                                                      | Purpose                                                                   | Status Codes                         |
+| ------ | ------------------ | ------------------------------------------------------------------------- | ------------------------------------------------------------------------- | ------------------------------------ |
+| `GET`  | `/health`          | Public                                                                    | Process liveness, readiness, MongoDB, configured Redis & Socket.IO status | `200`, `503`                         |
+| `GET`  | `/docs` / `/docs/` | Public (or guarded if `SWAGGER_ACCESS_KEY` / `SWAGGER_REQUIRE_AUTH=true`) | Swagger UI HTML/assets                                                    | `301` (`/docs`), `200`, `401`, `403` |
+| `GET`  | `/docs-json`       | Same as `/docs`                                                           | OpenAPI `3.0.3` JSON spec                                                 | `200`, `401`, `403`                  |
 
 ### Complete `/api/v1` Endpoint Reference (62 Operations)
 
@@ -477,6 +497,7 @@ Test files in `BACKEND/tests/`:
   - Build command: `npm ci && npm run build`
   - Start command: `npm start` (`node dist/server.js`) or `npm run start:cluster` (`node dist/cluster.js`)
   - Set `NODE_ENV=production`, `TRUST_PROXY=1` (behind Render proxy), strong secrets (`JWT_ACCESS_SECRET`, `JWT_REFRESH_SECRET`, `ADMIN_REGISTER_SECRET`), production `MONGODB_URI`, native TCP `REDIS_URL` (`rediss://...`), and production `CORS_ORIGIN` / `CLIENT_URL` / `SERVER_URL` / `API_BASE_URL`.
+  - Set `CORS_ORIGINS` (preferred; comma-separated exact origins) or `CORS_ORIGIN` to the deployed frontend origins, for example `https://<your-frontend-host>`. `CLIENT_URL` remains a backward-compatible single-origin fallback. Do not put API/backend URLs in this list. Development builds automatically allow localhost/127.0.0.1 on ports 8081 and 5173; production builds do not. If a local web frontend must call the deployed Render API, temporarily add `http://localhost:8081` to the Render `CORS_ORIGINS` value, keep the production frontend origin there, then remove the localhost entry when local testing is finished. Render must redeploy/restart after environment changes. CORS is shared with Socket.IO.
 - **Sticky Sessions**: If `SOCKET_TRANSPORTS` includes `polling` across multiple horizontally scaled instances, enable sticky sessions (session affinity) at the load balancer, or configure `SOCKET_TRANSPORTS=websocket` if WebSocket-only is desired.
 - **Graceful Shutdown**: Stops cron jobs, drains HTTP & Socket.IO connections (`10s` hard timeout), closes Redis and Mongoose cleanly, and flushes Winston loggers before `process.exit(0)`.
 
@@ -484,9 +505,7 @@ Test files in `BACKEND/tests/`:
 
 ## 21. Health Checks and Monitoring
 
-- `GET /live`: Lightweight process check (`{ success: true, live: true }`).
-- `GET /ready`: Kubernetes/Render readiness probe returning `503` if MongoDB is disconnected, `serverDraining === true`, or Redis is unavailable under `REDIS_REVOCATION_FAIL_CLOSED=true`.
-- `GET /health`: Full diagnostics JSON with MongoDB status, Redis circuit breaker/latency/metrics (`getRedisHealthDetails()`), and Socket.IO status (`getSocketHealthStatus()`, including `workerId`, `connectedSockets`, `redisAdapterAttached`, `adapterPubReady`, `adapterSubReady`).
+- `GET /health`: The single public health API. It always reports process liveness independently of dependencies, and reports readiness based on MongoDB, drain state, and Redis when `REDIS_REVOCATION_FAIL_CLOSED=true`. It includes uptime, timestamp, configured Redis diagnostics (`getRedisHealthDetails()`, bounded to 1500 ms), and Socket.IO status (`getSocketHealthStatus()`, including `workerId`, `connectedSockets`, `redisAdapterAttached`, `adapterPubReady`, and `adapterSubReady`). Returns `200` when ready and `503` when not ready.
 
 ---
 

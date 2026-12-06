@@ -4,14 +4,11 @@ import logger from "./logger.config.js";
 import { ForbiddenError } from "../utils/errors/app.error.js";
 
 const DEV_LOCAL_ORIGINS = [
-  "http://localhost:3000",
   "http://localhost:8081",
-  "http://localhost:8082",
-  "http://localhost:19006",
-  "http://localhost:8000",
+  "http://localhost:5173",
+  "http://127.0.0.1:8081",
+  "http://127.0.0.1:5173",
 ];
-
-const PROD_BACKEND_SELF_ORIGINS = ["https://gravly-backend-api.onrender.com"];
 
 export const ALLOWED_CORS_METHODS = [
   "GET",
@@ -50,17 +47,11 @@ export const normalizeOrigin = (origin: string): string =>
 export const getAllowedOrigins = (): string[] => {
   const configured = [...serverConfig.CORS_ORIGINS];
 
-  for (const candidate of [
-    extractOrigin(serverConfig.CLIENT_URL),
-    extractOrigin(serverConfig.SERVER_URL),
-    extractOrigin(serverConfig.API_BASE_URL),
-    ...(serverConfig.NODE_ENV === "production"
-      ? PROD_BACKEND_SELF_ORIGINS
-      : []),
-  ]) {
-    if (candidate) {
-      configured.push(candidate);
-    }
+  // CLIENT_URL is retained as a compatibility fallback for existing deploys.
+  // Backend URLs are not browser origins that need access to this API.
+  const clientOrigin = extractOrigin(serverConfig.CLIENT_URL);
+  if (clientOrigin) {
+    configured.push(clientOrigin);
   }
 
   if (serverConfig.NODE_ENV !== "production") {

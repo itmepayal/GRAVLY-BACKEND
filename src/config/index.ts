@@ -100,6 +100,7 @@ type ServerConfig = {
   FIREBASE_PROJECT_ID: string;
   FIREBASE_CLIENT_EMAIL: string;
   FIREBASE_PRIVATE_KEY: string;
+  DEMO_NOTIFICATIONS_ENABLED: boolean;
 };
 
 function getEnv(key: string): string {
@@ -447,4 +448,7 @@ export const serverConfig: ServerConfig = {
   FIREBASE_PROJECT_ID: getEnv("FIREBASE_PROJECT_ID"),
   FIREBASE_CLIENT_EMAIL: getEnv("FIREBASE_CLIENT_EMAIL"),
   FIREBASE_PRIVATE_KEY: getEnv("FIREBASE_PRIVATE_KEY"),
+  DEMO_NOTIFICATIONS_ENABLED:
+    nodeEnv !== "production" ||
+    process.env.ENABLE_DEMO_NOTIFICATIONS?.trim().toLowerCase() === "true",
 };

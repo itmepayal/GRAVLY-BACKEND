@@ -63,6 +63,14 @@ export const swaggerSpec = swaggerJsdoc({
         name: "Cafe Orders",
         description: "Cafe owner incoming order workflow, summary, and history",
       },
+      {
+        name: "Notifications",
+        description: "Authenticated device registration and notification history",
+      },
+      {
+        name: "System",
+        description: "Application health and service availability",
+      },
     ],
     components: {
       securitySchemes: {
@@ -200,6 +208,322 @@ export const swaggerSpec = swaggerJsdoc({
             },
             expiresAt: { type: "string", format: "date-time" },
             isCurrent: { type: "boolean" },
+          },
+        },
+        NotificationData: {
+          type: "object",
+          description: "String-valued navigation metadata; may be empty.",
+          additionalProperties: { type: "string" },
+          example: { screen: "order", orderId: "665f1c2e9b1d8a0012a4b5c6" },
+        },
+        NotificationRecord: {
+          type: "object",
+          required: ["_id", "recipientId", "type", "title", "body", "data", "isRead", "createdAt"],
+          properties: {
+            _id: { type: "string", example: "665f1c2e9b1d8a0012a4b5c6" },
+            recipientId: { type: "string", description: "Authenticated user's MongoDB ID." },
+            type: { type: "string", maxLength: 80, example: "system" },
+            title: { type: "string", maxLength: 120, example: "Demo Notification" },
+            body: { type: "string", maxLength: 300, example: "Your notification system is working successfully!" },
+            data: { $ref: "#/components/schemas/NotificationData" },
+            eventKey: { type: "string", maxLength: 200, description: "Optional idempotency key persisted for notification deduplication." },
+            isRead: { type: "boolean", example: false },
+            createdAt: { type: "string", format: "date-time" },
+            __v: { type: "integer", description: "Mongoose version key, when present." },
+          },
+          example: {
+            _id: "665f1c2e9b1d8a0012a4b5c6",
+            recipientId: "665f1c2e9b1d8a0012a4b5c7",
+            type: "system",
+            title: "Demo Notification",
+            body: "Your notification system is working successfully!",
+            data: { source: "demo-test" },
+            isRead: false,
+            createdAt: "2026-01-01T12:00:00.000Z",
+            __v: 0,
+          },
+        },
+        NotificationSocketPayload: {
+          type: "object",
+          required: ["id", "type", "title", "body", "data", "isRead", "createdAt"],
+          properties: {
+            id: { type: "string", example: "665f1c2e9b1d8a0012a4b5c6" },
+            type: { type: "string" },
+            title: { type: "string" },
+            body: { type: "string" },
+            data: { $ref: "#/components/schemas/NotificationData" },
+            isRead: { type: "boolean" },
+            createdAt: { type: "string", format: "date-time" },
+          },
+        },
+        NotificationHistoryPage: {
+          type: "object",
+          required: ["items", "page", "limit", "total", "pages", "nextCursor"],
+          properties: {
+            items: { type: "array", items: { $ref: "#/components/schemas/NotificationRecord" } },
+            page: { type: "integer", example: 1 },
+            limit: { type: "integer", maximum: 50, example: 20 },
+            total: { type: "integer", example: 3 },
+            pages: { type: "integer", example: 1 },
+            nextCursor: { type: "string", nullable: true, example: null },
+          },
+        },
+        NotificationHistoryResponse: {
+          type: "object",
+          required: ["success", "data"],
+          properties: {
+            success: { type: "boolean", example: true },
+            data: { $ref: "#/components/schemas/NotificationHistoryPage" },
+          },
+        },
+        NotificationUnreadCountResponse: {
+          type: "object",
+          required: ["success", "data"],
+          properties: {
+            success: { type: "boolean", example: true },
+            data: {
+              type: "object",
+              required: ["count"],
+              properties: { count: { type: "integer", minimum: 0, example: 2 } },
+            },
+          },
+        },
+        DeviceTokenRegistrationRequest: {
+          type: "object",
+          additionalProperties: false,
+          required: ["token"],
+          properties: {
+            token: { type: "string", minLength: 20, maxLength: 4096, pattern: "^\\S+$", description: "Native FCM registration token; ExpoPushToken/ExponentPushToken values are rejected.", example: "fcm-registration-token-example-1234567890" },
+            installationId: { type: "string", minLength: 8, maxLength: 128, pattern: "^[A-Za-z0-9_-]+$", description: "Optional stable device installation identifier." },
+            platform: { type: "string", enum: ["android", "ios", "web"] },
+            deviceName: { type: "string", maxLength: 100 },
+          },
+          example: { token: "fcm-registration-token-example-1234567890", installationId: "install_12345678", platform: "android", deviceName: "Pixel 8" },
+        },
+        DeviceTokenUnregistrationRequest: {
+          type: "object",
+          additionalProperties: false,
+          anyOf: [{ required: ["token"] }, { required: ["installationId"] }],
+          properties: {
+            token: { type: "string", minLength: 20, maxLength: 4096, pattern: "^\\S+$" },
+            installationId: { type: "string", minLength: 8, maxLength: 128, pattern: "^[A-Za-z0-9_-]+$" },
+          },
+          example: { installationId: "install_12345678" },
+        },
+        DeviceTokenView: {
+          type: "object",
+          required: ["id", "installationId", "platform", "deviceName", "tokenMasked", "createdAt", "updatedAt"],
+          properties: {
+            id: { type: "string", example: "665f1c2e9b1d8a0012a4b5c6", description: "DeviceToken MongoDB ID, or a `legacy-N` identifier for a legacy user token." },
+            installationId: { type: "string", nullable: true },
+            platform: { type: "string", enum: ["android", "ios", "web"], nullable: true },
+            deviceName: { type: "string", nullable: true },
+            tokenMasked: { type: "string", description: "Only the final four token characters are returned, prefixed by an ellipsis.", example: "…7890" },
+            createdAt: { type: "string", format: "date-time", nullable: true },
+            updatedAt: { type: "string", format: "date-time", nullable: true },
+          },
+        },
+        DeviceTokenListResponse: {
+          type: "object",
+          required: ["success", "data"],
+          properties: {
+            success: { type: "boolean", example: true },
+            data: { type: "array", items: { $ref: "#/components/schemas/DeviceTokenView" } },
+          },
+        },
+        NotificationMessageResponse: {
+          type: "object",
+          required: ["success", "message"],
+          properties: {
+            success: { type: "boolean", example: true },
+            message: { type: "string", example: "Device registered" },
+          },
+        },
+        NotificationMarkReadResponse: {
+          type: "object",
+          required: ["success", "data"],
+          properties: {
+            success: { type: "boolean", example: true },
+            data: { $ref: "#/components/schemas/NotificationRecord" },
+          },
+        },
+        NotificationMarkAllReadResponse: {
+          type: "object",
+          required: ["success", "data"],
+          properties: {
+            success: { type: "boolean", example: true },
+            data: {
+              type: "object",
+              required: ["acknowledged", "modifiedCount"],
+              properties: {
+                acknowledged: { type: "boolean", example: true },
+                modifiedCount: { type: "integer", example: 2 },
+              },
+            },
+          },
+        },
+        DemoNotificationResponse: {
+          type: "object",
+          required: ["success", "message", "data"],
+          properties: {
+            success: { type: "boolean", example: true },
+            message: { type: "string", example: "Demo notification created and queued for delivery" },
+            data: {
+              type: "object",
+              required: ["notificationId", "created", "delivery"],
+              properties: {
+                notificationId: { type: "string", example: "665f1c2e9b1d8a0012a4b5c6" },
+                created: { type: "boolean", example: true },
+                delivery: {
+                  type: "object",
+                  required: ["socket", "push", "pushMessage"],
+                  properties: {
+                    socket: { type: "string", enum: ["queued", "unavailable"] },
+                    push: { type: "string", enum: ["queued", "unavailable"] },
+                    pushMessage: { type: "string" },
+                  },
+                },
+              },
+            },
+          },
+          example: {
+            success: true,
+            message: "Demo notification created and queued for delivery",
+            data: {
+              notificationId: "665f1c2e9b1d8a0012a4b5c6",
+              created: true,
+              delivery: { socket: "queued", push: "unavailable", pushMessage: "No registered FCM device token is available for this account" },
+            },
+          },
+        },
+        RedisHealthReport: {
+          type: "object",
+          required: ["healthy", "circuitState", "tcp", "rest", "metrics"],
+          properties: {
+            healthy: { type: "boolean" },
+            circuitState: { type: "string", enum: ["CLOSED", "OPEN", "HALF_OPEN"] },
+            tcp: {
+              type: "object",
+              properties: {
+                configured: { type: "boolean" },
+                connected: { type: "boolean" },
+                status: { type: "string" },
+                subscriberStatus: { type: "string" },
+                latencyMs: { type: "number", nullable: true },
+              },
+            },
+            rest: {
+              type: "object",
+              properties: {
+                configured: { type: "boolean" },
+                healthy: { type: "boolean" },
+                latencyMs: { type: "number", nullable: true },
+              },
+            },
+            metrics: {
+              type: "object",
+              properties: {
+                tcpCommands: { type: "integer" },
+                restCommands: { type: "integer" },
+                cacheHits: { type: "integer" },
+                cacheMisses: { type: "integer" },
+                errors: { type: "integer" },
+                circuitTrips: { type: "integer" },
+                circuitState: { type: "string", enum: ["CLOSED", "OPEN", "HALF_OPEN"] },
+                lastTcpLatencyMs: { type: "number", nullable: true },
+                lastRestLatencyMs: { type: "number", nullable: true },
+              },
+            },
+          },
+        },
+        SocketHealthReport: {
+          type: "object",
+          required: ["initialized", "workerId", "serverCount", "connectedSockets", "redisAdapterAttached", "adapterPubReady", "adapterSubReady", "transports"],
+          properties: {
+            initialized: { type: "boolean" },
+            workerId: { type: "string" },
+            serverCount: { type: "integer" },
+            connectedSockets: { type: "integer" },
+            redisAdapterAttached: { type: "boolean" },
+            adapterPubReady: { type: "boolean" },
+            adapterSubReady: { type: "boolean" },
+            transports: { type: "array", items: { type: "string", enum: ["websocket", "polling"] } },
+          },
+        },
+        HealthResponse: {
+          type: "object",
+          required: ["success", "status", "message", "data"],
+          properties: {
+            success: { type: "boolean" },
+            status: { type: "string", enum: ["healthy", "unhealthy"] },
+            message: { type: "string" },
+            data: {
+              type: "object",
+              required: ["live", "ready", "uptime", "timestamp", "dependencies"],
+              properties: {
+                live: { type: "boolean", example: true },
+                ready: { type: "boolean", example: true },
+                draining: { type: "boolean", example: false },
+                uptime: { type: "integer", minimum: 0, example: 3600 },
+                timestamp: { type: "string", format: "date-time" },
+                dependencies: {
+                  type: "object",
+                  required: ["mongodb", "socketIO"],
+                  properties: {
+                    mongodb: {
+                      type: "object",
+                      required: ["status"],
+                      properties: { status: { type: "string", enum: ["healthy", "unhealthy"] } },
+                    },
+                    redis: {
+                      type: "object",
+                      required: ["status", "critical"],
+                      properties: {
+                        status: { type: "string", enum: ["healthy", "unhealthy"] },
+                        critical: { type: "boolean" },
+                        configured: { type: "boolean" },
+                        timedOut: { type: "boolean" },
+                        checkFailed: { type: "boolean" },
+                        diagnostics: { $ref: "#/components/schemas/RedisHealthReport" },
+                      },
+                    },
+                    socketIO: {
+                      allOf: [
+                        { $ref: "#/components/schemas/SocketHealthReport" },
+                        { type: "object", required: ["status"], properties: { status: { type: "string", enum: ["healthy", "unavailable"] } } },
+                      ],
+                    },
+                  },
+                },
+              },
+            },
+          },
+          example: {
+            success: true,
+            status: "healthy",
+            message: "Application is healthy",
+            data: {
+              live: true,
+              ready: true,
+              draining: false,
+              uptime: 3600,
+              timestamp: "2026-12-06T15:00:00.000Z",
+              dependencies: {
+                mongodb: { status: "healthy" },
+                redis: {
+                  status: "healthy",
+                  critical: true,
+                  diagnostics: {
+                healthy: true,
+                circuitState: "CLOSED",
+                tcp: { configured: true, connected: true, status: "ready", subscriberStatus: "ready", latencyMs: 2 },
+                rest: { configured: false, healthy: false, latencyMs: null },
+                metrics: { tcpCommands: 3, restCommands: 0, cacheHits: 1, cacheMisses: 0, errors: 0, circuitTrips: 0, circuitState: "CLOSED", lastTcpLatencyMs: 2, lastRestLatencyMs: null },
+              },
+                },
+                socketIO: { status: "healthy", initialized: true, workerId: "worker-1", serverCount: 1, connectedSockets: 2, redisAdapterAttached: true, adapterPubReady: true, adapterSubReady: true, transports: ["websocket", "polling"] },
+              },
+            },
           },
         },
 
@@ -757,9 +1081,35 @@ export const swaggerSpec = swaggerJsdoc({
             },
           },
         },
+        TooManyRequests: {
+          description: "Rate limit exceeded",
+          content: {
+            "application/json": {
+              schema: { $ref: "#/components/schemas/Error" },
+              example: { success: false, message: "Too many notification requests. Please slow down." },
+            },
+          },
+        },
+        InternalServerError: {
+          description: "Unexpected server or persistence failure",
+          content: {
+            "application/json": {
+              schema: { $ref: "#/components/schemas/Error" },
+              example: { success: false, message: "Internal Server Error" },
+            },
+          },
+        },
+        ServiceUnavailable: {
+          description: "Required service temporarily unavailable",
+          content: {
+            "application/json": {
+              schema: { $ref: "#/components/schemas/Error" },
+            },
+          },
+        },
       },
     },
   },
 
-  apis: [path.join(__dirname, "../routers/**/*.{ts,js}")],
+  apis: [path.join(__dirname, "../routers/**/*.{ts,js}"), path.join(__dirname, "../app/app.{ts,js}")],
 });

@@ -8,3 +8,6 @@ export { Payment, IPayment } from "./payment.model.js";
 export { Review, IReview } from "./review.model.js";
 export { RefreshToken, IRefreshToken } from "./refreshToken.model.js";
 export { Session, ISession } from "./session.model.js";
+export { DeviceToken, IDeviceToken } from "./deviceToken.model.js";
+export { Notification, INotification } from "./notification.model.js";
+export { NotificationOutbox, INotificationOutbox } from "./notificationOutbox.model.js";

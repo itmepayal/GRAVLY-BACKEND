@@ -1,7 +1,7 @@
 import crypto from "crypto";
 import jwt from "jsonwebtoken";
 import type { ClientSession } from "mongoose";
-import { getApps, initializeApp, cert } from "firebase-admin/app";
+import { getApp, getApps, initializeApp, cert } from "firebase-admin/app";
 import { getAuth, DecodedIdToken } from "firebase-admin/auth";
 import { User, IUser } from "../models/user.model.js";
 import { Student } from "../models/student.model.js";
@@ -35,7 +35,7 @@ import { cacheDeleteKeys, redisKeys } from "../infrastructure/redis/index.js";
 /* =====================================================
    FIREBASE CONFIGURATION
 ===================================================== */
-const getFirebaseAuth = () => {
+export const getFirebaseApp = () => {
   if (getApps().length === 0) {
     const projectId = serverConfig.FIREBASE_PROJECT_ID;
     const clientEmail = serverConfig.FIREBASE_CLIENT_EMAIL;
@@ -50,8 +50,10 @@ const getFirebaseAuth = () => {
     });
   }
 
-  return getAuth();
+  return getApp();
 };
+
+const getFirebaseAuth = () => getAuth(getFirebaseApp());
 
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 

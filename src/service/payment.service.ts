@@ -21,6 +21,7 @@ import {
 } from "../utils/errors/app.error.js";
 import logger, { logSecurityAudit } from "../config/logger.config.js";
 import { emitOrderCreatedToCafe, emitPaymentEvent } from "../socket/index.js";
+import { enqueueNotification, paymentNotificationContent } from "./notification.service.js";
 import {
   acquireDistributedLock,
   isRedisAvailable,
@@ -36,7 +37,7 @@ export const emitPaymentLifecycleEvent = (
     "paymentId" | "order" | "cafe" | "student" | "status" | "method" | "amount"
   >,
   orderPaymentStatus: "pending" | "paid" | "failed" | "refunded",
-): void => {
+): Promise<void> => {
   emitPaymentEvent({
     paymentId: payment.paymentId,
     orderId: String(payment.order),
@@ -47,6 +48,37 @@ export const emitPaymentLifecycleEvent = (
     method: payment.method,
     amount: payment.amount,
   });
+  return (async () => {
+    try {
+      const student = await Student.findById(payment.student).select("user").lean();
+    const recipientId = student?.user ? String(student.user) : undefined;
+    if (!recipientId || payment.status === "pending") return;
+    const refunded = payment.status === "refunded" || orderPaymentStatus === "refunded";
+    const failed = payment.status === "failed" || orderPaymentStatus === "failed";
+    const content = paymentNotificationContent(payment.status, orderPaymentStatus);
+      await enqueueNotification({
+      recipientId,
+      ...content,
+      data: { screen: "order", orderId: String(payment.order) },
+        eventKey: `payment:${payment.paymentId}:${payment.status}`,
+      });
+      if (!failed && !refunded && payment.status === "success" && payment.method !== "cash") {
+        await enqueueNotification({
+          recipientId,
+          type: "order.placed",
+          title: "Order placed",
+          body: "Your order was placed successfully.",
+          data: { screen: "order", orderId: String(payment.order), status: "pending" },
+          eventKey: `order:${String(payment.order)}:placed`,
+        });
+      }
+    } catch (error) {
+      logger.warn("[notification] Payment notification scheduling failed", {
+        paymentId: payment.paymentId,
+        errorCode: (error as { code?: string })?.code ?? "enqueue-failed",
+      });
+    }
+  })();
 };
 
 /* =====================================================
@@ -293,7 +325,7 @@ export const refundPayment = async (
           { $set: { paymentStatus: "refunded" } },
         );
       }
-      emitPaymentLifecycleEvent(
+      await emitPaymentLifecycleEvent(
         {
           paymentId: fresh.paymentId,
           order: fresh.order,
@@ -493,7 +525,7 @@ const markPaid = async (
     return (await Payment.findById(paid._id)) ?? paid;
   }
 
-  emitPaymentLifecycleEvent(paid, "paid");
+  await emitPaymentLifecycleEvent(paid, "paid");
   if (fresh && fresh.status === "pending") {
     emitOrderCreatedToCafe({
       orderId: String(fresh._id),
@@ -525,7 +557,7 @@ const markFailed = async (
   const order = await Order.findById(updated.order)
     .select("paymentStatus")
     .lean();
-  emitPaymentLifecycleEvent(updated, order?.paymentStatus ?? "pending");
+  await emitPaymentLifecycleEvent(updated, order?.paymentStatus ?? "pending");
   return updated;
 };
 
@@ -766,7 +798,7 @@ export const initiatePaymentService = async (
         amount: order.totalAmount,
         operation: "PAYMENT_INITIATE",
       });
-      emitPaymentLifecycleEvent(payment, order.paymentStatus);
+      await emitPaymentLifecycleEvent(payment, order.paymentStatus);
       return view(payment, cf.payment_session_id as string);
     } catch (err) {
       logger.error("[payment] cashfree order failed", {
@@ -962,7 +994,7 @@ export const recordCashPayment = async (
     });
 
     if (!deferEmit) {
-      emitPaymentLifecycleEvent(created, "paid");
+      await emitPaymentLifecycleEvent(created, "paid");
     }
     return created;
   } catch (err: unknown) {

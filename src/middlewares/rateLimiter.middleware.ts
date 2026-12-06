@@ -510,6 +510,24 @@ export const cartLimiter = createRateLimiter({
   keyGenerator: userScopedKeyGenerator,
 });
 
+export const notificationLimiter = createRateLimiter({
+  windowMs: 60 * 1000,
+  maxRequests: 90,
+  keyPrefix: "cafemart:ratelimit:notifications",
+  message: "Too many notification requests. Please slow down.",
+  failClosed: protectedFailClosed(),
+  keyGenerator: userScopedKeyGenerator,
+});
+
+export const demoNotificationLimiter = createRateLimiter({
+  windowMs: 60 * 1000,
+  maxRequests: 3,
+  keyPrefix: "cafemart:ratelimit:demo_notifications",
+  message: "Demo notification limit reached. Please wait before trying again.",
+  failClosed: protectedFailClosed(),
+  keyGenerator: userScopedKeyGenerator,
+});
+
 export const orderReadLimiter = createRateLimiter({
   windowMs: 60 * 1000,
   maxRequests: 120,

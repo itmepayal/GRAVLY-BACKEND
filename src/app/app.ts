@@ -24,8 +24,11 @@ import {
 import { multerErrorHandler } from "../middlewares/upload.middleware.js";
 import { NotFoundError } from "../utils/errors/app.error.js";
 
-import { getRedisHealthDetails } from "../config/redis.config.js";
-import { isRedisAvailable } from "../infrastructure/redis/index.js";
+import {
+  getRedisHealthDetails,
+  isTcpRedisConfigured,
+  isUpstashRestConfigured,
+} from "../config/redis.config.js";
 import { getSocketHealthStatus } from "../socket/index.js";
 
 export { corsOptions };
@@ -105,7 +108,7 @@ export const createApp = (): express.Application => {
     const startedAt = performance.now();
     const rawPath = (req.originalUrl || req.url || "/").split("?")[0];
     const isHealthProbe =
-      rawPath === "/health" || rawPath === "/live" || rawPath === "/ready";
+      rawPath === "/health";
 
     res.once("finish", () => {
       if (
@@ -176,70 +179,125 @@ export const createApp = (): express.Application => {
     }),
   );
 
-  // Health & readiness probes
+  // Consolidated health probe. MongoDB state is local; Redis diagnostics are
+  // bounded so an unreachable Redis service cannot hold the health request.
+  /**
+   * @openapi
+   * /health:
+   *   get:
+   *     tags: [System]
+   *     operationId: getHealth
+   *     summary: Report process liveness, readiness, and dependency health
+   *     description: Public health endpoint. Liveness is independent of dependencies. Readiness requires MongoDB, a non-draining process, and healthy Redis when Redis fail-closed mode is enabled. Redis diagnostics are bounded to 1500 ms.
+   *     servers:
+   *       - url: http://localhost:8000
+   *         description: Local backend origin
+   *       - url: https://gravly-backend-api.onrender.com
+   *         description: Production backend origin
+   *     responses:
+   *       '200':
+   *         description: The process is live and the application is ready.
+   *         content:
+   *           application/json:
+   *             schema: { $ref: '#/components/schemas/HealthResponse' }
+   *             example:
+   *               success: true
+   *               status: healthy
+   *               message: Application is healthy
+   *               data:
+   *                 live: true
+   *                 ready: true
+   *                 draining: false
+   *                 uptime: 3600
+   *                 timestamp: '2026-12-06T15:00:00.000Z'
+   *                 dependencies:
+   *                   mongodb: { status: healthy }
+   *                   redis: { status: healthy, critical: true }
+   *                   socketIO: { status: healthy, initialized: true }
+   *       '503':
+   *         description: The process is live but the application is not ready, or a health check failed.
+   *         content:
+   *           application/json:
+   *             schema: { $ref: '#/components/schemas/HealthResponse' }
+   *             example:
+   *               success: false
+   *               status: unhealthy
+   *               message: Application is not ready
+   *               data:
+   *                 live: true
+   *                 ready: false
+   *                 draining: false
+   *                 uptime: 3600
+   *                 timestamp: '2026-12-06T15:00:00.000Z'
+   *                 dependencies:
+   *                   mongodb: { status: unhealthy }
+   *                   socketIO: { status: unavailable, initialized: false }
+   */
   app.get("/health", async (_req, res) => {
-    const dbConnected = mongoose.connection.readyState === 1;
-    const [redisDetails, socketStatus] = await Promise.all([
-      getRedisHealthDetails(),
-      Promise.resolve(getSocketHealthStatus()),
-    ]);
-
-    const isHealthy = dbConnected;
-
-    res.status(isHealthy ? 200 : 503).json({
-      success: isHealthy,
-      message: isHealthy
-        ? "Gravly Backend Running Successfully"
-        : "Critical database unavailable",
-      services: {
-        database: dbConnected ? "connected" : "disconnected",
-        redis: redisDetails.healthy ? "healthy" : "degraded",
-        socket: socketStatus.initialized ? "ready" : "uninitialized",
-      },
-      diagnostics: {
-        redis: redisDetails,
-        socket: socketStatus,
-      },
-    });
-  });
-
-  app.get("/ready", (_req, res) => {
     const dbConnected = mongoose.connection.readyState === 1;
     const redisRequired =
       process.env.REDIS_REVOCATION_FAIL_CLOSED !== undefined
         ? process.env.REDIS_REVOCATION_FAIL_CLOSED !== "false"
         : serverConfig.REDIS_REVOCATION_FAIL_CLOSED;
-    const redisReady = !redisRequired || isRedisAvailable();
+    const redisConfigured =
+      isTcpRedisConfigured() || isUpstashRestConfigured();
+    const redisTimeout = Symbol("redis-timeout");
+    const redisFailure = Symbol("redis-failure");
+    let redisTimer: NodeJS.Timeout | undefined;
+    const redisResult = redisConfigured
+      ? await Promise.race([
+          getRedisHealthDetails().catch(() => redisFailure),
+          new Promise<typeof redisTimeout>((resolve) => {
+            redisTimer = setTimeout(() => resolve(redisTimeout), 1500);
+            redisTimer.unref?.();
+          }),
+        ])
+      : null;
+    if (redisTimer) clearTimeout(redisTimer);
+    const redisDetails =
+      typeof redisResult === "object" && redisResult !== null
+        ? redisResult
+        : null;
+    const socketStatus = getSocketHealthStatus();
+    const redisHealthy = redisDetails?.healthy === true;
+    const redisReady = !redisRequired || redisHealthy;
     const ready = dbConnected && redisReady && !serverDraining;
-
-    if (!ready) {
-      res.status(503).json({
-        success: false,
-        ready: false,
-        draining: serverDraining,
-        dependencies: {
-          database: dbConnected ? "ready" : "unavailable",
-          redis: !redisRequired
-            ? "optional"
-            : redisReady
-              ? "ready"
-              : "unavailable",
-        },
-      });
-      return;
+    const status = ready ? "healthy" : "unhealthy";
+    const dependencies: Record<string, unknown> = {
+      mongodb: { status: dbConnected ? "healthy" : "unhealthy" },
+      socketIO: {
+        status: socketStatus.initialized ? "healthy" : "unavailable",
+        ...socketStatus,
+      },
+    };
+    if (redisConfigured || redisRequired) {
+      dependencies.redis = {
+        status: redisHealthy ? "healthy" : "unhealthy",
+        critical: redisRequired,
+        ...(!redisConfigured
+          ? { configured: false }
+          : redisDetails
+            ? { diagnostics: redisDetails }
+            : {
+                timedOut: redisResult === redisTimeout,
+                checkFailed: redisResult === redisFailure,
+              }),
+      };
     }
-    res.status(200).json({
-      success: true,
-      ready: true,
-      dependencies: {
-        database: "ready",
-        redis: redisRequired ? "ready" : "optional",
+
+    res.status(ready ? 200 : 503).json({
+      success: ready,
+      status,
+      message: ready ? "Application is healthy" : "Application is not ready",
+      data: {
+        live: true,
+        ready,
+        draining: serverDraining,
+        uptime: Math.floor(process.uptime()),
+        timestamp: new Date().toISOString(),
+        dependencies,
       },
     });
-  });
-
-  app.get("/live", (_req, res) => {
-    res.status(200).json({ success: true, live: true });
   });
 
   const safeKeyEquals = (a: string, b: string): boolean => {

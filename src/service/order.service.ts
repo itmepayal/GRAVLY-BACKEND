@@ -20,6 +20,8 @@ import {
 } from "../utils/errors/app.error.js";
 import logger from "../config/logger.config.js";
 import { emitOrderEvent } from "../socket/index.js";
+import { Student } from "../models/student.model.js";
+import { enqueueNotification } from "./notification.service.js";
 import {
   getOrderableCafeMeta,
   invalidatePublicMenuCaches,
@@ -33,7 +35,7 @@ const extractObjectIdString = (val: unknown): string => {
   return String(val);
 };
 
-const emitOrderLifecycleEvent = (order: HydratedDocument<IOrder>): void => {
+const emitOrderLifecycleEvent = async (order: HydratedDocument<IOrder>): Promise<void> => {
   emitOrderEvent({
     orderId: String(order._id),
     orderNumber: order.orderNumber,
@@ -46,6 +48,31 @@ const emitOrderLifecycleEvent = (order: HydratedDocument<IOrder>): void => {
     rejectionReason: order.rejectionReason ?? null,
     updatedAt: order.updatedAt?.toISOString(),
   });
+  if (
+    order.status === "pending" &&
+    order.paymentMethod === "online" &&
+    order.paymentStatus === "pending"
+  ) return;
+  const studentId = extractObjectIdString(order.student);
+  try {
+    const student = await Student.findById(studentId).select("user").lean();
+    const recipientId = student?.user ? String(student.user) : undefined;
+    if (!recipientId) return;
+    const statusLabel = order.status.replace(/_/g, " ");
+    await enqueueNotification({
+      recipientId,
+      type: `order.${order.status}`,
+      title: order.status === "pending" ? "Order placed" : `Order ${statusLabel}`,
+      body: order.status === "pending" ? "Your order was placed successfully." : `Your order is now ${statusLabel}.`,
+      data: { screen: "order", orderId: String(order._id), status: order.status },
+      eventKey: `order:${String(order._id)}:${order.status}:${order.updatedAt?.getTime() ?? Date.now()}`,
+    });
+  } catch (error) {
+    logger.warn("[notification] Order notification scheduling failed", {
+      orderId: String(order._id),
+      errorCode: (error as { code?: string })?.code ?? "enqueue-failed",
+    });
+  }
 };
 
 /* =====================================================
@@ -483,7 +510,7 @@ export const placeOrderService = async (
     reservedCount,
     operation: "CREATE_ORDER",
   });
-  emitOrderLifecycleEvent(order);
+  await emitOrderLifecycleEvent(order);
   return orderView(order, { _id: cafe._id, name: cafe.name });
 };
 
@@ -674,7 +701,7 @@ export const cancelMyOrderService = async (
     cafeId: extractObjectIdString(order.cafe),
     operation: "CANCEL_ORDER",
   });
-  emitOrderLifecycleEvent(order);
+  await emitOrderLifecycleEvent(order);
 
   return orderView(order);
 };
@@ -778,7 +805,7 @@ export const acceptOrderService = async (cafeId: string, orderId: string) => {
     cafeId,
     operation: "ACCEPT_ORDER",
   });
-  emitOrderLifecycleEvent(order);
+  await emitOrderLifecycleEvent(order);
   return orderView(order);
 };
 
@@ -860,7 +887,7 @@ export const rejectOrderService = async (
     cafeId,
     operation: "REJECT_ORDER",
   });
-  emitOrderLifecycleEvent(order);
+  await emitOrderLifecycleEvent(order);
   return orderView(order);
 };
 
@@ -956,7 +983,7 @@ export const updateOrderStatusService = async (
   }
 
   if (cashPaymentCreated) {
-    emitPaymentLifecycleEvent(cashPaymentCreated, "paid");
+    await emitPaymentLifecycleEvent(cashPaymentCreated, "paid");
   }
 
   logger.info("Order status updated", {
@@ -967,7 +994,7 @@ export const updateOrderStatusService = async (
     cashPaymentLinked: Boolean(cashPaymentCreated),
     operation: "UPDATE_ORDER_STATUS",
   });
-  emitOrderLifecycleEvent(order);
+  await emitOrderLifecycleEvent(order);
   return orderView(order);
 };
 

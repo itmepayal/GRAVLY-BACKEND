@@ -160,6 +160,15 @@ export interface ServerToClientEvents {
   [SOCKET_EVENTS.CAFE_PROFILE_UPDATED]: (
     payload: CafeProfileEventPayload,
   ) => void;
+  [SOCKET_EVENTS.NOTIFICATION_NEW]: (payload: {
+    id: string;
+    type: string;
+    title: string;
+    body: string;
+    data: Record<string, string>;
+    isRead: boolean;
+    createdAt: Date;
+  }) => void;
   [SOCKET_EVENTS.CART_UPDATED]: (payload: CartEventPayload) => void;
   [SOCKET_EVENTS.CART_CLEARED]: (payload: CartEventPayload) => void;
 }

@@ -16,6 +16,7 @@ import {
   expireUnpaidOrders,
   type ExpireUnpaidOrdersResult,
 } from "./order.job.js";
+import { startNotificationWorker, stopNotificationWorker } from "./notification.job.js";
 
 export interface JobRunMetrics {
   name: string;
@@ -287,6 +288,9 @@ export const runReconcileRefundsOnce = async (): Promise<void> => {
 };
 
 export const startBackgroundJobs = (): void => {
+  // Notification work is claimed atomically from MongoDB, so every app worker
+  // may help deliver it even when the legacy business-job scheduler is off.
+  startNotificationWorker();
   metrics.schedulerEnabledOnWorker = isSchedulerPrimaryWorker();
   if (!metrics.schedulerEnabledOnWorker) {
     logger.info("[job] Secondary cluster worker; background scheduler disabled locally", {
@@ -345,6 +349,8 @@ export const stopBackgroundJobs = async (timeoutMs = 5000): Promise<void> => {
     clearInterval(refundReconcileTimer);
     refundReconcileTimer = undefined;
   }
+
+  await stopNotificationWorker();
 
   const pendingPromises: Promise<unknown>[] = [];
   if (activeJobPromise) pendingPromises.push(activeJobPromise);

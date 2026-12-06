@@ -33,6 +33,7 @@ import {
   redisKeys,
 } from "../infrastructure/redis/index.js";
 import { invalidateCafeIdCache } from "../utils/order/requestUser.js";
+import { enqueueNotification } from "./notification.service.js";
 
 export interface OrderableCafeMeta {
   _id: Types.ObjectId | string;
@@ -1168,6 +1169,11 @@ export const approveCafeService = async (id: string) => {
       },
       String(cafe.owner),
     );
+    await enqueueNotification({
+      recipientId: String(cafe.owner),
+      type: "cafe.approved", title: "Cafe approved", body: "Your cafe has been approved and is ready for setup.",
+      data: { screen: "cafe", cafeId: String(cafe._id) }, eventKey: `cafe:${String(cafe._id)}:approved`,
+    });
   }
 
   logger.info("Cafe approved by admin", {
@@ -1245,6 +1251,11 @@ export const rejectCafeService = async (id: string, reason: string) => {
       },
       String(cafe.owner),
     );
+    await enqueueNotification({
+      recipientId: String(cafe.owner),
+      type: "cafe.rejected", title: "Cafe application update", body: "Your cafe application was not approved. Open the app for details.",
+      data: { screen: "cafe", cafeId: String(cafe._id) }, eventKey: `cafe:${String(cafe._id)}:rejected`,
+    });
   }
 
   logger.info("Cafe rejected by admin", {

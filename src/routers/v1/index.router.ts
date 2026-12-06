@@ -7,6 +7,7 @@ import cartRoutes from "./cart.router.js";
 import orderRoutes from "./order.router.js";
 import paymentRoutes from "./payment.router.js";
 import adminRoutes from "./admin.router.js";
+import notificationRoutes from "./notification.router.js";
 
 const v1Router = express.Router();
 
@@ -17,5 +18,6 @@ v1Router.use("/cart", cartRoutes);
 v1Router.use("/orders", orderRoutes);
 v1Router.use("/payments", paymentRoutes);
 v1Router.use("/admin", adminRoutes);
+v1Router.use("/notifications", notificationRoutes);
 
 export default v1Router;
