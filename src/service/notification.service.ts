@@ -117,7 +117,7 @@ export async function registerDevice(
   try {
     await DeviceToken.findOneAndUpdate(filter, { $set: set }, {
       upsert: true,
-      new: true,
+      returnDocument: "after",
       setDefaultsOnInsert: true,
       runValidators: true,
     });
@@ -553,7 +553,7 @@ export const markNotificationRead = (userId: string, id: string) =>
   Notification.findOneAndUpdate(
     { _id: id, recipientId: userId },
     { $set: { isRead: true } },
-    { new: true },
+    { returnDocument: "after" },
   );
 
 export const markAllNotificationsRead = (userId: string) =>

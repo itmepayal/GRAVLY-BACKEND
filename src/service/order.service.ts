@@ -619,7 +619,7 @@ export const cancelMyOrderService = async (
           stockReleased: true,
         },
       },
-      { new: true, ...sessionOpt },
+      { returnDocument: "after", ...sessionOpt },
     ).populate("cafe", "name");
 
     if (!doc) return null;
@@ -788,7 +788,7 @@ export const acceptOrderService = async (cafeId: string, orderId: string) => {
       ...VISIBLE_TO_CAFE,
     },
     { $set: { status: "confirmed" } },
-    { new: true },
+    { returnDocument: "after" },
   )
     .populate("cafe", "name")
     .populate(STUDENT_POPULATE);
@@ -845,7 +845,7 @@ export const rejectOrderService = async (
           stockReleased: true,
         },
       },
-      { new: true, ...sessionOpt },
+      { returnDocument: "after", ...sessionOpt },
     )
       .populate("cafe", "name")
       .populate(STUDENT_POPULATE);
@@ -923,7 +923,7 @@ export const updateOrderStatusService = async (
             ...(target === "delivered" ? { completedAt: new Date() } : {}),
           },
         },
-        { new: true, ...sessionOpt },
+        { returnDocument: "after", ...sessionOpt },
       )
         .populate("cafe", "name")
         .populate(STUDENT_POPULATE);

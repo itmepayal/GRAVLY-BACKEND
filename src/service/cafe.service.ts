@@ -720,7 +720,7 @@ export const setCafeOpenService = async (
       },
     },
     {
-      new: true,
+      returnDocument: "after",
       runValidators: true,
     },
   ).select("name isOpen");
@@ -1140,7 +1140,7 @@ export const approveCafeService = async (id: string) => {
       },
     },
     {
-      new: true,
+      returnDocument: "after",
       runValidators: true,
     },
   ).select("name approvalStatus code owner");
@@ -1221,7 +1221,7 @@ export const rejectCafeService = async (id: string, reason: string) => {
       },
     },
     {
-      new: true,
+      returnDocument: "after",
       runValidators: true,
     },
   ).select("name approvalStatus rejectionReason owner");

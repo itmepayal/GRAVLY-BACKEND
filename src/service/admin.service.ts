@@ -1047,7 +1047,7 @@ export const updateAdminProfileService = async (
       $set: update,
     },
     {
-      new: true,
+      returnDocument: "after",
       runValidators: true,
     },
   ).select("-password -fcmTokens");

@@ -2,6 +2,34 @@
 
 Production TypeScript backend for the Cafe Mart campus food-ordering platform serving **Students**, **Cafe Owners**, and a single **Admin**.
 
+## Contents
+
+- [Project overview and features](#1-project-overview)
+- [Technology stack](#2-technology-stack)
+- [Project structure](#3-project-folder-structure)
+- [Architecture and middleware](#4-backend-architecture)
+- [Prerequisites, installation, and commands](#5-installation-and-setup)
+- [Environment variables](#6-environment-variables)
+- [Application startup](#7-application-startup)
+- [API documentation and routes](#8-api-documentation)
+- [Database architecture](#9-database-architecture)
+- [Authentication and authorization](#10-authentication-and-authorization)
+- [Business workflows](#11-business-logic-and-workflows)
+- [Redis and caching](#12-redis-and-caching)
+- [Socket.IO](#13-socketio-architecture)
+- [Payments and refunds](#14-payment-integration)
+- [Background jobs and workers](#15-background-jobs-and-workers)
+- [Security](#16-security-architecture)
+- [Errors and logging](#17-error-handling-and-logging)
+- [Testing and verification](#18-testing)
+- [Performance and scalability](#19-performance-and-scalability)
+- [Deployment](#20-deployment)
+- [Health and monitoring](#21-health-checks-and-monitoring)
+- [Troubleshooting](#22-troubleshooting)
+- [File references](#23-important-backend-file-references)
+- [Development guidelines](#24-development-guidelines)
+- [Known limitations and pending work](#25-known-limitations-and-pending-work)
+
 ---
 
 ## 1. Project Overview
@@ -13,6 +41,18 @@ Production TypeScript backend for the Cafe Mart campus food-ordering platform se
   - Single-process server: `src/server.ts` (`dist/server.js`)
   - Native Node.js cluster primary/workers: `src/cluster.ts` (`dist/cluster.js`)
 
+### Features
+
+- Google and Apple sign-in through Firebase ID-token verification; password-based admin login; access/refresh token sessions with rotation and revocation.
+- Cafe-owner onboarding, admin review, cafe visibility/open status, menu and stock management, student cart, and order lifecycle APIs.
+- Cashfree checkout, authoritative payment status checks, webhook handling, cancellation/rejection refunds, and background refund reconciliation.
+- Persisted notification history, unread/read operations, per-user device token management, Socket.IO delivery, FCM delivery, and a durable MongoDB outbox worker.
+- Authenticated Socket.IO identity rooms and authorized order/cafe room subscriptions, with Redis-backed cross-worker fanout when native Redis is configured.
+- Admin dashboard and user/order/payment management, plus health diagnostics and OpenAPI documentation.
+- Security controls include role authorization, session/token revocation, Redis-backed rate limiting, exact-origin CORS, upload validation, Helmet headers, and sensitive-log redaction.
+
+Reviews and standalone student/user profile CRUD are not implemented; see [Known Limitations](#25-known-limitations-and-pending-work).
+
 ---
 
 ## 2. Technology Stack
@@ -21,13 +61,13 @@ Exact versions verified from `BACKEND/package.json` and `BACKEND/tsconfig.json`:
 
 | Layer              | Technology                         | Version / Setting                                                                                                  |
 | ------------------ | ---------------------------------- | ------------------------------------------------------------------------------------------------------------------ |
-| Runtime            | Node.js                            | ESM (`"type": "module"`, `@types/node@^22.20.5`)                                                                   |
+| Runtime            | Node.js                            | ESM (`"type": "module"`); `package.json` does not pin a Node engine (Node.js 20+ recommended)                     |
 | Language           | TypeScript                         | `^5.9.3` (`target: ES2022`, `module/moduleResolution: Node16`, `strict: true`)                                     |
 | Web Framework      | Express                            | `^5.1.0`                                                                                                           |
 | Database / ODM     | MongoDB + Mongoose                 | `mongoose@^9.11.4`                                                                                                 |
 | Redis (TCP + HTTP) | `ioredis` + `@upstash/redis`       | `ioredis@^6.1.0`, `@upstash/redis@^1.41.1`                                                                         |
 | Real-Time          | Socket.IO + Redis Adapter          | `socket.io@^4.8.4`, `@socket.io/redis-adapter@^8.3.0`                                                              |
-| Authentication     | JWT + Firebase + Google Auth       | `jsonwebtoken@^9.0.3`, `jose@^4.15.9`, `firebase-admin@^13.10.0`, `google-auth-library@^10.9.1`, `bcryptjs@^3.0.3` |
+| Authentication     | JWT + Firebase Admin + password hashing | `jsonwebtoken@^9.0.3`, `firebase-admin@^13.10.0`, `bcryptjs@^3.0.3` |
 | Validation         | Zod + Custom Controller Validators | `zod@^3.24.2`                                                                                                      |
 | Media Storage      | Cloudinary + Multer                | `cloudinary@^2.11.0`, `multer@^2.5.0`                                                                              |
 | API Docs           | Swagger JSDoc + Swagger UI Express | `swagger-jsdoc@^6.3.0`, `swagger-ui-express@^5.0.1`                                                                |
@@ -58,17 +98,18 @@ BACKEND/
 │   │   ├── cloudinary.config.ts   # Public/private uploads, signed URLs (60-3600s TTL), secret redaction
 │   │   └── cashfree.config.ts     # Cashfree PG API client, timeouts, HMAC webhook verification
 │   ├── routers/v1/
-│   │   ├── index.router.ts        # Mounts /auth, /cafes, /menu, /cart, /orders, /payments, /admin
+│   │   ├── index.router.ts        # Mounts /auth, /cafes, /menu, /cart, /orders, /payments, /admin, /notifications
 │   │   ├── auth.router.ts
 │   │   ├── cafe.router.ts
 │   │   ├── menu.router.ts
 │   │   ├── cart.router.ts
 │   │   ├── order.router.ts
 │   │   ├── payment.router.ts
-│   │   └── admin.router.ts
+│   │   ├── admin.router.ts
+│   │   └── notification.router.ts
 │   ├── controllers/               # HTTP request parsing, param/body validation, response formatting
 │   ├── service/                   # Core business logic, Mongoose transactions, cache invalidation, socket emit
-│   ├── models/                    # 10 Mongoose schemas + indexes
+│   ├── models/                    # 13 Mongoose schemas + indexes
 │   ├── middlewares/
 │   │   ├── authenticate.middleware.ts # JWT/session/revocation check, Redis/memory user cache, role authorize()
 │   │   ├── rateLimiter.middleware.ts  # Redis sliding-window Lua rate limiters with progressive cooldowns
@@ -78,11 +119,13 @@ BACKEND/
 │   ├── socket/                    # Socket.IO server, JWT handshake auth, room auth, ZSET presence, emitters, revocation
 │   ├── job/
 │   │   ├── index.ts               # Primary-worker scheduler, distributed locks, retry/DLQ
-│   │   └── order.job.ts           # expireUnpaidOrders (cancels >20m unpaid online orders & releases stock)
-│   ├── validators/index.ts        # Generic Zod body/query validation helpers (currently imported only if mounted)
+│   │   ├── order.job.ts           # expireUnpaidOrders (cancels >20m unpaid online orders & releases stock)
+│   │   └── notification.job.ts    # Durable outbox delivery, recovery and retention worker
+│   ├── validators/index.ts        # Reusable Zod body/query helpers (not currently mounted by REST routers)
 │   └── utils/                     # errors/app.error.ts, jwt/jwt.ts, order/requestUser.ts, password/password.ts, session/device.util.ts
-└── tests/                         # Node native integration tests (swagger, cafe-availability, socket-realtime, auth-logger-unit)
 ```
+
+The repository currently has no `tests/` directory, deployment manifest, migration directory, or seed scripts. Runtime MongoDB indexes are defined on Mongoose schemas; there is no separate migration command.
 
 ---
 
@@ -90,16 +133,15 @@ BACKEND/
 
 ### Middleware Order (`src/app/app.ts`)
 
-1. `app.disable("x-powered-by")` and `app.set("trust proxy", resolveTrustProxy())`
-2. Request Correlation (`X-Request-ID`) + HTTP timing logger + `runWithLogContext(...)`
-3. Strict Helmet CSP & security headers (`frameguard: deny`, `noSniff`, HSTS in production)
-4. Infrastructure health: `GET /health` (liveness, readiness, and dependency diagnostics)
-5. `cors(corsOptions)` & preflight `OPTIONS /.*/`
-6. `express.json({ limit: "1mb" })` preserving `req.rawBody` for Cashfree HMAC webhook verification
-7. Swagger UI (`/docs`, `/docs/`) and OpenAPI JSON (`/docs-json`) unless `ENABLE_SWAGGER=false`
-8. API Router: `app.use("/api/v1", v1Router)`
-9. Global Catch-All 404: `next(new NotFoundError("Route not found"))`
-10. Error pipeline: `multerErrorHandler -> appErrorHandler -> genericErrorHandler`
+1. Proxy trust and Express `x-powered-by` setting.
+2. Helmet security headers/CSP.
+3. Shared HTTP CORS and `OPTIONS` preflight handling.
+4. Request ID, timing logs, and AsyncLocalStorage request context.
+5. JSON body parsing (`1mb`) with raw-body capture for Cashfree webhook verification.
+6. Public `GET /health` handler.
+7. Swagger UI and JSON spec unless disabled.
+8. API router mounted at `/api/v1`.
+9. Catch-all 404, followed by Multer-aware and generic error handlers.
 
 ---
 
@@ -107,17 +149,21 @@ BACKEND/
 
 ### Prerequisites
 
-- Node.js `>= 20`
-- MongoDB (Replica Set recommended for multi-document ACID transactions; standalone MongoDB falls back gracefully via `runWithOptionalTransaction()`)
-- Redis (`redis-server` for native TCP adapter/Pub/Sub and/or Upstash Redis REST)
+- Node.js 20 or newer is recommended; `package.json` does not declare an `engines` constraint. Use npm with lockfile-v3 support (npm 9+).
+- MongoDB is required. A replica set is recommended for multi-document transactions; standalone MongoDB uses `runWithOptionalTransaction()` fallback behavior.
+- Redis is optional for process startup but needed for shared rate limits, cache/coordination behavior and cross-worker Socket.IO Pub/Sub. Native TCP Redis is required for the Socket.IO Redis adapter; Upstash REST cannot provide Pub/Sub.
+- Firebase project/service-account configuration is required by startup validation and supports Google/Apple token verification and FCM.
+- Cloudinary and Cashfree credentials are required by startup validation for uploads and payment integration.
 
 ### Commands (matching `BACKEND/package.json`)
 
 ```bash
-cd BACKEND
-npm install
+git clone https://github.com/itmepayal/Gravly.git
+cd Gravly/BACKEND
+npm ci
 cp .env.example .env
-# Edit .env with local/test credentials
+# Replace every required placeholder in .env with valid local credentials.
+# Development reads .env; production start reads .env.production or injected env vars.
 
 # Development hot-reload server (tsx watch)
 npm run dev
@@ -134,9 +180,11 @@ npm start
 # Production multi-worker cluster
 npm run start:cluster
 
-# Run automated test suites sequentially
+# Current package script: Node test runner (this checkout contains no test files)
 npm test
 ```
+
+There is no lint, standalone Swagger-generation, or migration script in `package.json`. `npm run build` compiles the backend and creates the OpenAPI object through `swagger-jsdoc` at application startup; `/docs-json` serves it when Swagger is enabled. `npm test` currently exits successfully with **0 tests discovered**, so it is not evidence of automated test coverage.
 
 ### Local MongoDB Replica Set Setup (Optional, Enables Real Transactions)
 
@@ -175,26 +223,42 @@ All required variables are validated at startup in `src/config/index.ts`. Do not
 | `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET`                                                       | Google OAuth credentials                                             | **Yes**                                  | `<google-client-id>`                         |
 | `APPLE_CLIENT_ID` / `APPLE_TEAM_ID` / `APPLE_KEY_ID`                                              | Apple Sign-In identifiers                                            | **Yes**                                  | `<apple-ids>`                                |
 | `CLIENT_URL`                                                                                      | Frontend base URL (used for CORS fallback & Cashfree return URL)     | **Yes**                                  | `https://app.example.com`                    |
-| `CORS_ORIGIN`                                                                                     | Comma-separated allowed origins (`*` forbidden)                      | **Yes**                                  | `https://app.example.com`                    |
+| `CORS_ORIGINS` / `CORS_ORIGIN`                                                                   | Comma-separated exact allowed origins; plural name takes precedence   | At least one required                    | `https://app.example.com,https://admin.example.com,http://localhost:8081` |
 | `API_BASE_URL`                                                                                    | Canonical API base URL                                               | **Yes**                                  | `https://api.example.com/api/v1`             |
 | `SERVER_URL`                                                                                      | Public backend origin (used for Cashfree webhook `notify_url`)       | **Yes**                                  | `https://api.example.com`                    |
-| `REDIS_URL` / `UPSTASH_REDIS_URL`                                                                 | Native TCP Redis URL (`rediss://` required in non-local prod)        | No (needed for Socket adapter & Pub/Sub) | `rediss://default:<pass>@<host>:6379`        |
-| `UPSTASH_REDIS_REST_URL` / `UPSTASH_REDIS_REST_TOKEN`                                             | Upstash HTTP REST pair (must both be set if used)                    | No                                       | `https://<db>.upstash.io`                    |
-| `REDIS_HOST` / `PORT` / `USERNAME` / `PASSWORD` / `TLS`                                           | Discrete TCP overrides when `REDIS_URL` omitted                      | No                                       | `127.0.0.1` / `6379`                         |
-| `REDIS_TLS_REJECT_UNAUTHORIZED`                                                                   | Verify TLS certs on TCP Redis (`false` only if needed)               | No (`true`)                              | `true`                                       |
-| `REDIS_REVOCATION_FAIL_CLOSED`                                                                    | Return `503` on protected auth/limiters when Redis is down           | No (`true`)                              | `true`                                       |
-| `REDIS_COMMAND_TIMEOUT_MS` / `CONNECT_TIMEOUT_MS` / `REST_TIMEOUT_MS` / `MAX_RETRIES_PER_REQUEST` | Redis client timeouts & retries                                      | No (`2000`/`5000`/`3000`/`2`)            | `2000`                                       |
+| `REDIS_URL` / `UPSTASH_REDIS_URL`                                                                 | Native TCP Redis URL (`rediss://` required for non-local prod unless `REDIS_TLS=true`) | Optional; needed for Socket.IO adapter/Pub/Sub | `rediss://default:<pass>@<host>:6379` |
+| `UPSTASH_REDIS_REST_URL` / `UPSTASH_REDIS_REST_TOKEN`                                            | Upstash REST fallback pair (must both be set); REST does not provide Socket.IO Pub/Sub | Optional | `https://<db>.upstash.io` / `<token>` |
+| `REDIS_HOST` / `REDIS_PORT` / `REDIS_USERNAME` / `REDIS_PASSWORD`                                 | Native TCP settings when no URL is supplied                           | Optional                                 | `127.0.0.1` / `6379` / `<user>` / `<password>` |
+| `REDIS_TLS` / `REDIS_TLS_REJECT_UNAUTHORIZED`                                                     | Enable TCP TLS and control certificate verification                  | No (`false` / `true`)                    | `true` / `true`                              |
+| `REDIS_REVOCATION_FAIL_CLOSED`                                                                    | Fail closed for protected auth/rate-limit operations if Redis is down | No (`true`)                              | `true`                                       |
+| `REDIS_COMMAND_TIMEOUT_MS` / `REDIS_CONNECT_TIMEOUT_MS` / `REDIS_REST_TIMEOUT_MS` / `REDIS_MAX_RETRIES_PER_REQUEST` | Redis command/connect/request timeouts and retry count | No (`2000`/`5000`/`3000`/`2`) | `2000` |
 | `SOCKET_TRANSPORTS`                                                                               | Comma-separated Socket.IO transports                                 | No (`websocket,polling`)                 | `websocket,polling`                          |
-| `SOCKET_PING_INTERVAL_MS` / `PING_TIMEOUT_MS`                                                     | Socket heartbeat timing                                              | No (`25000`/`20000`)                     | `25000`                                      |
+| `SOCKET_PING_INTERVAL_MS` / `SOCKET_PING_TIMEOUT_MS`                                                     | Socket heartbeat timing                                              | No (`25000`/`20000`)                     | `25000`                                      |
 | `SOCKET_MAX_CONNECTIONS_PER_USER`                                                                 | Max simultaneous sockets per account (`1..500`)                      | No (`25`)                                | `25`                                         |
-| `CLOUDINARY_NAME` / `API_KEY` / `API_SECRET`                                                      | Cloudinary SDK credentials                                           | **Yes**                                  | `<cloud-creds>`                              |
-| `CASHFREE_APP_ID` / `SECRET_KEY` / `ENV`                                                          | Cashfree PG credentials (`SANDBOX` or `PRODUCTION`)                  | **Yes**                                  | `<cashfree-creds>`                           |
+| `CLOUDINARY_NAME` / `CLOUDINARY_API_KEY` / `CLOUDINARY_API_SECRET`                               | Cloudinary SDK credentials                                           | **Yes**                                  | `<cloudinary-credentials>`                   |
+| `CASHFREE_APP_ID` / `CASHFREE_SECRET_KEY`                                                        | Cashfree PG credentials                                              | **Yes**                                  | `<cashfree-credentials>`                     |
+| `CASHFREE_ENV`                                                                                   | Gateway environment (`SANDBOX` or `PRODUCTION`)                      | No (`SANDBOX`)                           | `SANDBOX`                                    |
 | `ADMIN_REGISTER_SECRET`                                                                           | Secret required by `POST /api/v1/auth/admin/register` (`>=16` chars) | **Yes**                                  | `<high-entropy-secret>`                      |
 | `ALLOW_ADMIN_REGISTRATION`                                                                        | Set `false` to block admin registration endpoint                     | No (`true`)                              | `false`                                      |
-| `FIREBASE_PROJECT_ID` / `CLIENT_EMAIL` / `PRIVATE_KEY`                                            | Firebase Admin SDK credentials for Google/Apple token verify         | **Yes**                                  | `<firebase-service-account>`                 |
-| `JOB_SCHEDULER_ENABLED`                                                                           | Set `false` to disable background cron jobs on a worker              | No (`true`)                              | `true`                                       |
-| `LOG_LEVEL` / `LOG_TO_FILE` / `LOG_DIR`                                                           | Winston log verbosity & daily file rotation                          | No (`info` prod, `debug` dev)            | `info`                                       |
-| `MEMORY_WARN_MB` / `SHUTDOWN_DRAIN_DELAY_MS`                                                      | RSS memory warning threshold & pre-close drain delay                 | No (`768` MB / `0` ms)                   | `768`                                        |
+| `FIREBASE_PROJECT_ID` / `FIREBASE_CLIENT_EMAIL` / `FIREBASE_PRIVATE_KEY`                         | Firebase Admin credentials for OAuth verification and FCM            | **Yes**                                  | `<firebase-service-account>`                 |
+| `JOB_SCHEDULER_ENABLED`                                                                           | Set `false` to disable order/refund scheduler jobs on a worker        | No (`true`); notification worker remains separate | `true` |
+| `LOG_LEVEL` / `LOG_TO_FILE` / `LOG_STACK_IN_PROD`                                                | Winston verbosity, file rotation (`false` disables), production stack logging | No (`info` prod / `debug` dev; files enabled) | `info` |
+| `MEMORY_WARN_MB` / `SHUTDOWN_DRAIN_DELAY_MS`                                                      | RSS warning threshold and graceful-shutdown drain delay              | No (`768` MB / `0` ms)                   | `768` / `0`                                  |
+
+Additional runtime overrides read directly by source (not all are included in `.env.example`):
+
+| Variable | Purpose | Default / behavior |
+| --- | --- | --- |
+| `CORS_ORIGINS` | Preferred alias for `CORS_ORIGIN`; when both are set, this takes precedence. | At least one of these variables is required. |
+| `MONGO_SLOW_QUERY_MS` / `MONGO_MONITOR_COMMANDS` | MongoDB slow-command threshold and opt-in command monitoring. | `150` ms / `false`. |
+| `REDIS_DISABLE_AUTO_REST` | Disable automatic Upstash REST initialization. | Automatic initialization is enabled unless set to `true`. |
+| `UPSTASH_REDIS_TLS` / `UPSTASH_REDIS_TLS_REJECT_UNAUTHORIZED` / `UPSTASH_REDIS_REVOCATION_FAIL_CLOSED` | Legacy aliases for corresponding `REDIS_*` settings. | Canonical `REDIS_*` values take precedence. |
+| `UPSTASH_REDIS_COMMAND_TIMEOUT_MS` / `UPSTASH_REDIS_CONNECT_TIMEOUT_MS` / `UPSTASH_REDIS_REST_TIMEOUT_MS` / `UPSTASH_REDIS_MAX_RETRIES_PER_REQUEST` | Legacy aliases for Redis timeout/retry settings. | Canonical `REDIS_*` values take precedence. |
+| `ENABLE_DEMO_NOTIFICATIONS` | Enable the authenticated demo-notification API in production. | Production disabled unless `true`; non-production enabled. |
+| `NOTIFICATION_RETENTION_DAYS` | Notification history retention. | `180`; accepted range `30..730`, otherwise falls back to `180`. |
+| `NODE_APP_INSTANCE` | Worker index used by cluster/PM2 for worker identity and job scheduling. | Usually set by the process manager; avoid setting manually unless operating workers directly. |
+
+The variables shown in `.env.example` are a usable template, not a complete list of optional runtime overrides. Never store real credentials in documentation or source control.
 
 ---
 
@@ -208,7 +272,7 @@ Boot sequence in `src/server.ts`:
 4. Builds Express app via `createApp()` and wraps in Node `http.Server` (`keepAliveTimeout = 65s`, `headersTimeout = 66s`, `requestTimeout = 30s`).
 5. Attaches Socket.IO and `@socket.io/redis-adapter` + auth revocation Pub/Sub via `initSocketServer(httpServer)`.
 6. Binds `0.0.0.0:PORT` and emits PM2 `"ready"` IPC signal if `process.send` is present.
-7. Starts background jobs on primary worker via `startBackgroundJobs()`.
+7. Starts the notification outbox worker on each app worker and order/refund scheduler jobs on the elected primary worker via `startBackgroundJobs()`.
 8. Starts 30s RSS memory monitor and attaches `SIGTERM`, `SIGINT`, `unhandledRejection`, and `uncaughtException` handlers.
 
 ---
@@ -218,23 +282,37 @@ Boot sequence in `src/server.ts`:
 Interactive Swagger UI is served at **`/docs/`** (`GET /docs` redirects `301` to `/docs/`, and `GET /docs-json` serves the OpenAPI `3.0.3` specification with `Local Development Server` `http://localhost:8000/api/v1` and `Production Server` `https://gravly-backend-api.onrender.com/api/v1`).
 
 **Standard Success Envelope**: `{ success: true, message: string, data?: ..., pagination?: ... }`  
-**Standard Error Envelope**: `{ success: false, message: string, requestId?: string, errors?: any, stack?: string }` (`errors` & `stack` omitted when `NODE_ENV === "production"`).
+**Standard Error Envelope**: `{ success: false, message: string, requestId?: string, errors?: ..., stack?: ... }`; internal details and stacks are omitted in production.
+
+Most protected REST routes use `Authorization: Bearer <accessToken>`; public authentication, public cafe browsing, refresh-token, the Cashfree webhook, health, and docs routes follow their own documented access policy. OpenAPI defines the `bearerAuth` scheme and documents route-specific security. Pagination is endpoint-specific: common list routes accept `page`/`limit`, with route-defined caps; notification history also accepts a stable `cursor` and optional `type`. Consult Swagger for exact request and response schemas.
+
+| API module | Base path | Scope |
+| --- | --- | --- |
+| Authentication | `/api/v1/auth` | Social login, admin bootstrap/login, token refresh, logout, and session management |
+| Cafes | `/api/v1/cafes` | Public discovery, owner application/availability, and admin approval |
+| Menu | `/api/v1/menu` | Cafe-owner menu and stock management; public menus are served under cafes |
+| Cart | `/api/v1/cart` | Student cart reads and mutations |
+| Orders | `/api/v1/orders` | Student ordering and cafe-owner order workflow/history |
+| Payments | `/api/v1/payments` | Cashfree initiation/status and webhook processing |
+| Admin | `/api/v1/admin` | Dashboard and user/order/payment administration |
+| Notifications | `/api/v1/notifications` | Device tokens, history, read state, and demo delivery |
 
 ### Notifications and FCM
 
 Authenticated user notification APIs are mounted at `/api/v1/notifications`:
 
-| Method   | Path                 | Request                                                                                       | Purpose                                                                                    |
-| -------- | -------------------- | --------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------ | --------------------------------- | --------------------------------------------------------------------------------------------- |
-| `POST`   | `/register-device`   | `{ "token": "<native FCM token>", "installationId": "stable-install-id", "platform": "android | ios                                                                                        | web", "deviceName": "optional" }` | Register/rotate the caller's device token; `installationId` is recommended for token rotation |
-| `DELETE` | `/unregister-device` | `{ "token": "<FCM registration token>" }` or `{ "installationId": "stable-install-id" }`      | Remove only the caller's token/device; call before logging out                             |
-| `GET`    | `/devices`           | —                                                                                             | List registered device metadata without tokens                                             |
-| `GET`    | `/`                  | `?page=1&limit=20&cursor=<notificationId>&type=order.ready`                                   | Paginated/filterable history; cursors are stable across new inserts, page offset is capped |
-| `GET`    | `/unread-count`      | —                                                                                             | Return `{ count }`                                                                         |
-| `PATCH`  | `/:id/read`          | —                                                                                             | Mark one caller-owned notification read                                                    |
-| `PATCH`  | `/read-all`          | —                                                                                             | Mark all caller-owned notifications read                                                   |
+| Method | Path | Request | Purpose |
+| --- | --- | --- | --- |
+| `POST` | `/api/v1/notifications/test` | Optional `Idempotency-Key` header; no request body | Create a self-addressed demo notification through the normal outbox. |
+| `POST` | `/api/v1/notifications/register-device` | `{ token, installationId?, platform, deviceName? }` | Register or rotate the caller's FCM device token. |
+| `DELETE` | `/api/v1/notifications/unregister-device` | `{ token? }` and/or `{ installationId? }` | Remove caller-owned device registration. |
+| `GET` | `/api/v1/notifications/devices` | None | List device metadata; token values are masked. |
+| `GET` | `/api/v1/notifications` | Query: `page?`, `limit?` (max 50), `cursor?`, `type?` | Paginated notification history. |
+| `GET` | `/api/v1/notifications/unread-count` | None | Return the caller's unread count. |
+| `PATCH` | `/api/v1/notifications/read-all` | None | Mark all caller-owned notifications read. |
+| `PATCH` | `/api/v1/notifications/:id/read` | Path: `id` | Mark one caller-owned notification read. |
 
-FCM uses the existing required `FIREBASE_PROJECT_ID`, `FIREBASE_CLIENT_EMAIL`, and `FIREBASE_PRIVATE_KEY` Admin credentials; Application Default Credentials are not currently configured by this backend. In Firebase Console, use the project configured for the mobile Firebase app, enable Cloud Messaging, and configure iOS APNs credentials. Store service-account values as deployment secrets; never commit service-account JSON. Only native FCM tokens are accepted. Legacy `User.fcmTokens` continue to be sent and token ownership is reconciled when registering the same token. Push delivery is best-effort and is not proof of device delivery.
+FCM uses required `FIREBASE_PROJECT_ID`, `FIREBASE_CLIENT_EMAIL`, and `FIREBASE_PRIVATE_KEY` Admin credentials; Application Default Credentials are not configured by this backend. Enable Cloud Messaging for the configured Firebase project and configure APNs credentials for iOS. Store service-account values as deployment secrets; never commit service-account JSON. Registration rejects Expo push tokens; valid Firebase Cloud Messaging registration tokens are used. Legacy `User.fcmTokens` are also supported, and token ownership is reconciled when registering an existing token. Push delivery is best-effort and is not proof of device delivery.
 
 Notifications are stored with unique event keys and a Mongo-backed outbox creates separate Socket.IO and FCM delivery jobs. The background worker claims jobs with expiring leases, retries transient failures with bounded exponential backoff, tracks per-token outcomes, and recovers queued work after restart. The worker runs on app workers independently of the legacy business-job scheduler. History is retained for 180 days by default; `NOTIFICATION_RETENTION_DAYS` may be set from 30 to 730 days.
 
@@ -250,7 +328,9 @@ Notification socket events use `notification:new` in the authenticated `user:<us
 | `GET`  | `/docs` / `/docs/` | Public (or guarded if `SWAGGER_ACCESS_KEY` / `SWAGGER_REQUIRE_AUTH=true`) | Swagger UI HTML/assets                                                    | `301` (`/docs`), `200`, `401`, `403` |
 | `GET`  | `/docs-json`       | Same as `/docs`                                                           | OpenAPI `3.0.3` JSON spec                                                 | `200`, `401`, `403`                  |
 
-### Complete `/api/v1` Endpoint Reference (62 Operations)
+### Complete `/api/v1` Endpoint Reference (70 Operations)
+
+There are 62 operations in the core modules below and 8 notification operations listed above. The generated OpenAPI document currently contains these 70 versioned operations plus the public `GET /health` system operation. Swagger at `/docs/` is the detailed request/response contract source.
 
 #### Authentication (`/api/v1/auth`)
 
@@ -357,7 +437,7 @@ Notification socket events use `notification:new` in the authenticated `user:<us
 
 ## 9. Database Architecture
 
-All 10 Mongoose models under `BACKEND/src/models/`:
+All 13 Mongoose models under `src/models/`:
 
 | Model          | Collection      | Key Fields, Constraints & Indexes                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 | -------------- | --------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -370,9 +450,12 @@ All 10 Mongoose models under `BACKEND/src/models/`:
 | `Payment`      | `payments`      | `paymentId` (unique `pay_*`), `order` (`ref: "Order"`), `student`, `cafe`, `amount`, `method` (`card\|upi\|wallet\|cashfree\|cash`), `status` (`pending\|success\|failed\|refunded`), `transactionId?`, `gatewayResponse?`, `commission`, `cafeEarning`, `settlementStatus` (`unsettled\|settled`), `refundStatus` (`none\|pending\|refunded\|failed`), `refundId?`, `refundRetryCount`, `refundNextRetryAt?`, `refundLastError?`, `refundRequestedAt?`, `refundedAt?`, `paidAt?`, timestamps. Partial unique indexes `uniq_order_pending_cashfree` & `uniq_order_cash`.    |
 | `Session`      | `sessions`      | `sessionId` (unique UUID), `user`, `familyId`, `deviceName`, `deviceType`, `os`, `browser`, `userAgent`, `ipAddress`, `loginAt`, `lastActivityAt`, `lastRefreshAt?`, `expiresAt` (TTL index `expireAfterSeconds: 0`), `idleExpiresAt?`, `status` (`ACTIVE\|REVOKED\|EXPIRED`), `revokedAt?`, `revokedReason?`, timestamps.                                                                                                                                                                                                                                                  |
 | `RefreshToken` | `refreshtokens` | `user`, `jti` (unique), `sessionId`, `familyId`, `tokenHash` (SHA-256 unique), `status` (`active\|rotated\|revoked`), `isRevoked`, `issuedAt`, `rotatedAt?`, `revokedAt?`, `revokedReason?`, `replacedByTokenHash?`, `expiresAt` (TTL index `expireAfterSeconds: 0`), `createdAt`.                                                                                                                                                                                                                                                                                          |
+| `DeviceToken` | `devicetokens` | `userId` (`ref: User`), token (`select: false`), `installationId?`, `platform` (`android\|ios\|web`), `deviceName?`, timestamps. Unique token and installation ID indexes. |
+| `Notification` | `notifications` | `recipientId` (`ref: User`), type/title/body, string-valued `data`, optional `eventKey`, `isRead`, private delivery-queued flag, `createdAt`. Recipient/history/read and unique event-key indexes; retention is maintained by the worker. |
+| `NotificationOutbox` | `notificationoutboxes` | `notificationId`, `recipientId`, `channel` (`socket\|fcm`), delivery status, attempts, next-attempt time, lease fields, token outcome hashes and error code. Unique notification/channel and claim/recovery indexes. |
 | `Review`       | `reviews`       | Schema defined (`student, cafe, order?, menuItem?, rating 1..5, comment?, isApproved: false`). **Routes/controllers/services NOT IMPLEMENTED.**                                                                                                                                                                                                                                                                                                                                                                                                                             |
 
-**Relationships**: `User (1) <-> (0..1) Student`, `User (1) <-> (0..1) Cafe`, `Cafe (1) -> (N) MenuItem`, `Student (1) -> (0..1 active) Cart`, `Student (1) -> (N) Order`, `Cafe (1) -> (N) Order`, `Order (1) -> (N) Payment`, `User (1) -> (N) Session`, `Session (1) -> (N) RefreshToken`.
+**Relationships**: `User (1) <-> (0..1) Student`, `User (1) <-> (0..1) Cafe`, `Cafe (1) -> (N) MenuItem`, `Student (1) -> (0..1 active) Cart`, `Student (1) -> (N) Order`, `Cafe (1) -> (N) Order`, `Order (1) -> (N) Payment`, `User (1) -> (N) Session`, `Session (1) -> (N) RefreshToken`, `User (1) -> (N) DeviceToken/Notification`, and `Notification (1) -> (N) NotificationOutbox` (separate socket and FCM channel records).
 
 ---
 
@@ -421,7 +504,20 @@ Implemented in `src/config/redis.config.ts` and `src/infrastructure/redis/`:
 - **Init**: `initSocketServer()` (`src/socket/socket.server.ts`) attaches `@socket.io/redis-adapter` (`prefix: "cafemart:sio"`), enforces `allowEIO3: false`, `maxHttpBufferSize: 32 KB`, and ZSET per-user connection cap (`SOCKET_MAX_CONNECTIONS_PER_USER`, default `25`).
 - **Auth & Revocation**: `socketAuthMiddleware` validates JWT + session from `handshake.auth.token` / `Authorization` header (rejects `?token=`), tracks multi-device Redis ZSET presence leases, schedules `exp` auto-disconnect timers, supports `auth:refresh`, and disconnects across all cluster workers on `cafemart:auth:cache:invalidate` Pub/Sub events (`auth:revoked`).
 - **Rooms**: Identity rooms (`user:{id}`, `session:{sid}`, `student:{id}`, `cafe:{id}`, `cafe:private:{id}`, `admin`) auto-join on connect; `order:{orderId}` and `cafe:{cafeId}` subscriptions verify MongoDB ownership/visibility via `socketRoom.service.ts`.
-- **REST-to-Socket Emission Map**: Emitted post-commit for `order:*` (22 events across order/payment/cart/cafe/auth lifecycle). Unpaid pending online orders withhold `cafe:private:{cafeId}` until Cashfree confirmation.
+- **Connection example**: Connect to the backend origin with `auth: { token: accessToken }` (never put the token in the query string). The server joins identity rooms after authentication. Client reconnection is provided/configured by the Socket.IO client; after a new connection, the server reauthenticates and rejoins identity rooms.
+- **Client events**: `auth:refresh` accepts `{ token }`; `order:subscribe` / `order:unsubscribe` accept `{ orderId }`; `cafe:subscribe` / `cafe:unsubscribe` accept `{ cafeId }`. Room IDs must be 24-character Mongo ObjectIds. Subscription handlers return ack `{ ok: true, data, requestId }` or `{ ok: false, code, message, requestId }`, and enforce ownership/visibility and per-event rate limits.
+- **Server event payloads**:
+
+  | Event family | Events | Main payload fields |
+  | --- | --- | --- |
+  | Orders | `order:created`, `order:confirmed`, `order:preparing`, `order:ready`, `order:delivered`, `order:cancelled`, `order:rejected`, `order:status_changed` | `eventId`, `orderId`, `orderNumber`, `cafeId`, `studentId`, `status`, `paymentStatus`, `paymentMethod`, `totalAmount`, `emittedAt`; optional rejection reason/update time. |
+  | Payments | `payment:initiated`, `payment:processing`, `payment:success`, `payment:failed`, `payment:refunded`, `payment:status_updated` | `eventId`, `paymentId`, `orderId`, `cafeId`, `studentId`, `status`, `orderPaymentStatus`, `method`, `amount`, `emittedAt`. |
+  | Cafe | `cafe:approval_updated`, `cafe:open_status_changed`, `cafe:menu_updated`, `cafe:profile_updated` | Cafe ID/name/status, menu item/action where relevant, and `emittedAt`. |
+  | Cart | `cart:updated`, `cart:cleared` | `eventId`, `studentId`, optional cart/cafe IDs, `itemCount`, `totalAmount`, `action`, `emittedAt`. |
+  | Auth/notifications | `auth:revoked`, `auth:error`, `notification:new` | Revocation reason/session and time; auth error code/message; notification ID/type/title/body/string-valued data/read state/creation time. |
+
+- **Delivery behavior**: Business state changes are emitted through shared emitters; order/payment/cafe data is scoped to authorized rooms. A notification is delivered to `user:{userId}` via `notification:new`. Events produced as a consequence of database transactions are emitted after commit. Pending online orders do not enter the cafe-private room until Cashfree confirms payment.
+- **Redis adapter**: Native TCP Redis enables cross-worker Socket.IO Pub/Sub. Upstash REST does not provide the adapter transport. Without an available native Redis adapter, the server can still serve local Socket.IO connections, but events are not fanned out across workers.
 
 ---
 
@@ -442,6 +538,9 @@ Implemented in `src/job/index.ts` and `src/job/order.job.ts` (scheduled **only**
 | ------------------------- | --------------------------------------------------- | ------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `expireUnpaidOrders`      | Every `5 min` (plus `5s` startup kick), lock `240s` | `60s` timeout, `2` retries + jitter + Redis DLQ (`7d`) | Scans batches of `50` (`max 500`/run, concurrency `5`) unpaid online pending orders `>20m` old, syncs Cashfree status first, cancels unpaid orders, releases stock, marks payment failed, invalidates menu cache, emits `order:cancelled`. |
 | `reconcilePendingRefunds` | Every `60s` (`15s` startup delay), lock `120s`      | `50s` timeout                                          | Processes failed Cashfree refunds whose `refundNextRetryAt <= now`, verifies existing refund or re-submits with stable `refundId`.                                                                                                         |
+| `notificationOutbox` | Poll every `1s` on app workers; 5-minute delivery lease | Up to 6 attempts with bounded retry delay; 10-second recovery scan | Claims Mongo outbox records for socket/FCM delivery, recovers missed enqueue state, and removes expired history in batches (up to 250/hour). |
+
+The notification worker is started separately from the order/refund scheduler and continues to run when `JOB_SCHEDULER_ENABLED=false`. Stop behavior drains the notification worker during graceful shutdown.
 
 ---
 
@@ -462,23 +561,19 @@ Implemented in `src/job/index.ts` and `src/job/order.job.ts` (scheduled **only**
 
 ---
 
-## 18. Testing
+## 18. Testing and Verification
 
-Automated Node test runner (`node --test --test-concurrency=1 tests/*.test.mjs`) spins up isolated temporary `mongod` and `redis-server` processes (`tests/helpers/test-env.mjs`):
+There is no `tests/` directory in this checkout. The package `test` script runs Node's test runner against `tests/*.test.mjs`; at present `npm test` exits successfully with **0 tests discovered**. There are no automated integration, API, socket, or Swagger tests and no configured coverage command.
+
+Available package checks are:
 
 ```bash
-cd BACKEND
 npm run typecheck
 npm run build
 npm test
 ```
 
-Test files in `BACKEND/tests/`:
-
-- `tests/swagger.test.mjs`: Validates `/docs` (`301 -> /docs/`), `/docs/` (`200`, no loop), Swagger assets, `/docs-json`, exact 2 `servers`, 1:1 coverage across all 62 `/api/v1` operations, zero broken `$ref`s, and `ENABLE_SWAGGER=false` / `SWAGGER_ACCESS_KEY` guards.
-- `tests/cafe-availability.test.mjs`: Validates owner-only `PATCH /api/v1/cafes/owner/open-status`, removed admin route (`404`), approval/active checks, `cafe:open_status_changed`, closed order blocking (`409`), and in-flight order completion.
-- `tests/socket-realtime.test.mjs`: Validates handshake JWT/query rejection, `order:subscribe` / `cafe:subscribe` authorization, `auth:refresh`, multi-device Redis presence leases, `cafe:menu_updated` / `cart:updated` emitters, and cross-worker `@socket.io/redis-adapter` delivery.
-- `tests/auth-logger-unit.test.mjs`: Validates `__DELETED__` Redis user cache tombstone survival after `revokeSession`, `sanitizeLogData`, and `DailyRotateFile` `flushLoggers()`.
+`typecheck` runs `tsc --noEmit`; `build` compiles TypeScript to `dist/`. The OpenAPI spec is constructed by the application at startup; there is no separate Swagger validation script.
 
 ---
 
@@ -497,7 +592,7 @@ Test files in `BACKEND/tests/`:
   - Build command: `npm ci && npm run build`
   - Start command: `npm start` (`node dist/server.js`) or `npm run start:cluster` (`node dist/cluster.js`)
   - Set `NODE_ENV=production`, `TRUST_PROXY=1` (behind Render proxy), strong secrets (`JWT_ACCESS_SECRET`, `JWT_REFRESH_SECRET`, `ADMIN_REGISTER_SECRET`), production `MONGODB_URI`, native TCP `REDIS_URL` (`rediss://...`), and production `CORS_ORIGIN` / `CLIENT_URL` / `SERVER_URL` / `API_BASE_URL`.
-  - Set `CORS_ORIGINS` (preferred; comma-separated exact origins) or `CORS_ORIGIN` to the deployed frontend origins, for example `https://<your-frontend-host>`. `CLIENT_URL` remains a backward-compatible single-origin fallback. Do not put API/backend URLs in this list. Development builds automatically allow localhost/127.0.0.1 on ports 8081 and 5173; production builds do not. If a local web frontend must call the deployed Render API, temporarily add `http://localhost:8081` to the Render `CORS_ORIGINS` value, keep the production frontend origin there, then remove the localhost entry when local testing is finished. Render must redeploy/restart after environment changes. CORS is shared with Socket.IO.
+  - Set `CORS_ORIGINS` (preferred; comma-separated exact origins) or `CORS_ORIGIN` to the deployed frontend origins, for example `https://<your-frontend-host>`. `CLIENT_URL` remains a backward-compatible single-origin fallback. Do not put API/backend URLs in this list. Development builds automatically allow localhost/127.0.0.1 on ports 8081 and 5173; production builds do not add localhost implicitly. To allow Expo Web on `http://localhost:8081` to call the deployed API, append that exact origin to the existing Render `CORS_ORIGINS` value (or `CORS_ORIGIN`), retaining all current production origins. Render must redeploy/restart after environment changes. HTTP and Socket.IO share this allowlist.
 - **Sticky Sessions**: If `SOCKET_TRANSPORTS` includes `polling` across multiple horizontally scaled instances, enable sticky sessions (session affinity) at the load balancer, or configure `SOCKET_TRANSPORTS=websocket` if WebSocket-only is desired.
 - **Graceful Shutdown**: Stops cron jobs, drains HTTP & Socket.IO connections (`10s` hard timeout), closes Redis and Mongoose cleanly, and flushes Winston loggers before `process.exit(0)`.
 
@@ -534,10 +629,20 @@ Test files in `BACKEND/tests/`:
 
 ---
 
-## 24. Known Limitations and Pending Work
+## 24. Development Guidelines
+
+- Keep route declarations, controller validation, service logic, Mongoose models, and OpenAPI annotations aligned when changing an API. The generated `/docs-json` endpoint is the runtime API specification.
+- Preserve ownership checks: derive the authenticated user from middleware context rather than accepting a caller-controlled recipient/user ID for private resources or notifications.
+- Preserve idempotency and transaction/lock boundaries for payment and order mutations. Emit transaction-dependent Socket.IO events only after a successful database commit.
+- Add Mongoose indexes alongside schema changes and document operational backfills explicitly; this repository has no migration runner.
+- Use the existing Redis, logging, rate-limit, notification, and Socket.IO infrastructure instead of creating duplicate clients or delivery paths.
+- Before release, run `npm run typecheck` and `npm run build`; `npm test` currently discovers no tests, so it does not validate behavior.
+
+## 25. Known Limitations and Pending Work
 
 - **Reviews API (`NOT IMPLEMENTED`)**: `src/models/review.model.ts` exists, but no review routes, controllers, or services exist yet.
 - **Dedicated Profile / Student Self-Service REST APIs (`NOT IMPLEMENTED`)**: No student profile edit or standalone `/users` endpoints exist beyond social auth, cart/order usage, and admin read/moderation routes.
-- **`cafe:profile_updated` & `payment:processing` Socket Emitters**: Defined in `src/socket/socket.events.ts` and `socketEmitter.service.ts`, currently unreferenced by runtime services.
+- **`cafe:profile_updated` Socket Event**: Defined and exported by the socket emitter, but no current runtime service calls it. `payment:processing` is emitted through the payment lifecycle emitter.
 - **`src/validators/index.ts`**: Generic `validateRequestBody` / `validateQueryParams` Zod middlewares exist, while current REST controllers perform custom inline field validation instead of mounting them on routes.
 - **Load Testing (`NOT VERIFIED`)**: High-concurrency throughput/latency benchmarks have not yet been executed against production-sized infrastructure.
+- **Automated Tests (`NOT IMPLEMENTED`)**: No test files are present in this checkout; the existing `npm test` script currently discovers zero tests.

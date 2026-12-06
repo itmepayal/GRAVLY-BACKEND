@@ -303,7 +303,7 @@ export const updateMenuItemService = async (
     const item = await MenuItem.findOneAndUpdate(
       { _id: itemId, cafe: cafeId },
       { $set: update },
-      { new: true, runValidators: true },
+      { returnDocument: "after", runValidators: true },
     ).lean();
 
     if (!item) throw new NotFoundError("Menu item not found");
@@ -376,7 +376,7 @@ export const setMenuAvailabilityService = async (
   const item = await MenuItem.findOneAndUpdate(
     { _id: itemId, cafe: cafeId },
     { $set: { isAvailable } },
-    { new: true },
+    { returnDocument: "after" },
   ).lean();
 
   if (!item) throw new NotFoundError("Menu item not found");
@@ -445,7 +445,7 @@ export const updateMenuStockService = async (
   if (Object.keys($set).length) update.$set = $set;
 
   const item = await MenuItem.findOneAndUpdate(query, update, {
-    new: true,
+    returnDocument: "after",
     runValidators: true,
   }).lean();
 
@@ -555,7 +555,7 @@ export const setMenuStockStatusService = async (
   const item = await MenuItem.findOneAndUpdate(
     { _id: itemId, cafe: cafeId },
     update,
-    { new: true, runValidators: true },
+    { returnDocument: "after", runValidators: true },
   ).lean();
 
   if (!item) throw new NotFoundError("Menu item not found");

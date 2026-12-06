@@ -109,7 +109,7 @@ export const expireUnpaidOrders = async (
                       stockReleased: true,
                     },
                   },
-                  { new: true, ...sessionOpt },
+                  { returnDocument: "after", ...sessionOpt },
                 );
                 if (!doc) return null;
 

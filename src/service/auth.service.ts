@@ -1541,7 +1541,7 @@ const socialLogin = async (
             },
           },
           {
-            new: true,
+            returnDocument: "after",
             runValidators: true,
           },
         );
@@ -1566,7 +1566,7 @@ const socialLogin = async (
               },
             },
             {
-              new: true,
+              returnDocument: "after",
               runValidators: true,
             },
           );

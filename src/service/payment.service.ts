@@ -479,7 +479,7 @@ const markPaid = async (
         ...splitAmount(order),
       },
     },
-    { new: true },
+    { returnDocument: "after" },
   );
 
   const paid = updated ?? (await Payment.findById(payment._id));
@@ -550,7 +550,7 @@ const markFailed = async (
   const updated = await Payment.findOneAndUpdate(
     { _id: payment._id, status: "pending" },
     { $set: { status: "failed", gatewayResponse: gateway } },
-    { new: true },
+    { returnDocument: "after" },
   );
   if (!updated) return payment;
 
